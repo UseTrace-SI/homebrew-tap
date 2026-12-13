@@ -20,7 +20,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 if [ -z "$checksums" ]; then
   checksums=$work/checksums.txt
-  curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error --retry 3 \
+  curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --location --silent --show-error --retry 3 \
     --max-time 60 -o "$checksums" "https://usetrace.si/downloads/v$version/checksums.txt" ||
     fail "could not download checksums.txt for $version"
 fi
@@ -38,9 +38,10 @@ while read -r url sha; do
   case "$url" in "$prefix"*) ;; *) fail "unexpected download location: $url" ;; esac
   name=${url#"$prefix"}
   case "$name" in */*|'') fail "unexpected archive name: $name" ;; esac
-  expected=$(awk -v name="$name" '$2 == name || $2 == "*" name { sum = $1; n++ } END { if (n == 1) print sum }' "$checksums")
+  expected=$(awk -v name="$name" '$2 == name || $2 == "*" name { sum = tolower($1); n++ } END { if (n == 1) print sum }' "$checksums")
   [ -n "$expected" ] || fail "no single published checksum for $name"
-  [ "$sha" = "$expected" ] || fail "sha256 of $name is $sha, but the release publishes $expected"
+  sha_lower=$(printf '%s' "$sha" | tr '[:upper:]' '[:lower:]')
+  [ "$sha_lower" = "$expected" ] || fail "sha256 of $name is $sha, but the release publishes $expected"
   count=$((count + 1))
 done < "$work/pairs"
 printf 'All %d archive checksums in %s match the published checksums.txt for %s\n' "$count" "$formula" "$version"

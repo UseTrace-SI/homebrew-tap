@@ -14,7 +14,7 @@
 #     the binaries' own `completion` command at install time.
 #
 # Usage:
-#   script/generate-formula --version 1.1.0-solo.4 --checksums checksums.txt \
+#   script/generate-formula --version 0.0.1 --checksums checksums.txt \
 #     --generator path/to/trace-cli --out Formula/trace.rb [--version-scheme N]
 set -euo pipefail
 

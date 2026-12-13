@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check out
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -33,5 +33,21 @@ jobs:
       - name: ShellCheck
         run: shellcheck script/generate-formula script/verify-checksums
 
+      - name: Offline checksum verifier self-test
+        run: |
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          awk -F '"' '
+            $1 ~ /^ *url $/ { sub(/^.*\//, "", $2); name = $2; next }
+            $1 ~ /^ *sha256 $/ { print $2 "  " name }
+          ' Formula/trace.rb > "$tmp/checksums.txt"
+          script/verify-checksums Formula/trace.rb "$tmp/checksums.txt"
+          sed '1s/^./0/; 1s/^0/1/' "$tmp/checksums.txt" > "$tmp/bad.txt"
+          if script/verify-checksums Formula/trace.rb "$tmp/bad.txt" 2>/dev/null; then
+            echo "verify-checksums accepted mismatched checksum" >&2
+            exit 1
+          fi
+
       - name: Formula checksums match the published release
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         run: script/verify-checksums Formula/trace.rb
