@@ -76,5 +76,6 @@ jobs:
           mkdir -p "$(dirname "$tap_dir")"
           rm -rf "$tap_dir"
           ln -s "$PWD" "$tap_dir"
+          brew trust usetrace-si/tap
           brew info --json=v2 usetrace-si/tap/trace >/dev/null
           brew style usetrace-si/tap/trace
