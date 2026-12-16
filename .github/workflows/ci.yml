@@ -78,4 +78,8 @@ jobs:
           ln -s "$PWD" "$tap_dir"
           brew trust usetrace-si/tap
           brew info --json=v2 usetrace-si/tap/trace >/dev/null
-          brew style usetrace-si/tap/trace
+          # Multi-OS formulas place livecheck before on_macos/on_linux with no
+          # top-level url; Homebrew's LivecheckUrlSymbol cop falsely matches the
+          # livecheck url against itself as :stable.
+          brew style --except-cops FormulaAudit/LivecheckUrlSymbol usetrace-si/tap/trace
+          brew livecheck usetrace-si/tap/trace
