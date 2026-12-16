@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   validate:
@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check out
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
@@ -28,10 +28,10 @@ jobs:
         run: ruby -c Formula/trace.rb
 
       - name: Script syntax
-        run: bash -n script/generate-formula script/verify-checksums
+        run: bash -n script/generate-formula script/verify-checksums script/test-scripts
 
       - name: ShellCheck
-        run: shellcheck script/generate-formula script/verify-checksums
+        run: shellcheck -x script/generate-formula script/verify-checksums script/test-scripts
 
       - name: Offline checksum verifier self-test
         run: |
@@ -42,12 +42,39 @@ jobs:
             $1 ~ /^ *sha256 $/ { print $2 "  " name }
           ' Formula/trace.rb > "$tmp/checksums.txt"
           script/verify-checksums Formula/trace.rb "$tmp/checksums.txt"
-          sed '1s/^./0/; 1s/^0/1/' "$tmp/checksums.txt" > "$tmp/bad.txt"
+          sed -e '1s/^0/1/' -e 't' -e '1s/^./0/' "$tmp/checksums.txt" > "$tmp/bad.txt"
           if script/verify-checksums Formula/trace.rb "$tmp/bad.txt" 2>/dev/null; then
             echo "verify-checksums accepted mismatched checksum" >&2
             exit 1
           fi
 
+      - name: Offline script unit and regression tests
+        run: script/test-scripts
+
       - name: Formula checksums match the published release
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         run: script/verify-checksums Formula/trace.rb
+
+  brew-style:
+    name: Homebrew style and load check
+    runs-on: macos-latest
+    timeout-minutes: 10
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Offline script tests (macOS)
+        run: script/test-scripts
+
+      - name: Link tap and run Homebrew load and style checks
+        run: |
+          tap_dir="$(brew --repository)/Library/Taps/usetrace-si/homebrew-tap"
+          mkdir -p "$(dirname "$tap_dir")"
+          rm -rf "$tap_dir"
+          ln -s "$PWD" "$tap_dir"
+          brew info --json=v2 usetrace-si/tap/trace >/dev/null
+          brew style usetrace-si/tap/trace

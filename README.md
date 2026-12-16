@@ -20,7 +20,7 @@ This installs:
 - `trace` (and the `trc` alias)
 - `trace-brain` (persistent local memory companion)
 - `trace-graph` (local code structure & impact graph companion)
-- Shell completions for `bash`, `zsh`, and `fish` for all three binaries
+- Shell completions for `bash`, `zsh`, and `fish` for `trace`, `trace-brain`, and `trace-graph` (not the `trc` symlink)
 
 ## Upgrade
 
@@ -43,7 +43,7 @@ Regenerate `Formula/trace.rb` from a published release's `checksums.txt`:
 
 ```sh
 script/generate-formula \
-  --version 0.0.1 \
+  --version 0.0.2 \
   --checksums /path/to/checksums.txt \
   --generator /path/to/trace-cli \
   --out Formula/trace.rb
@@ -54,6 +54,10 @@ Verify that every archive URL and SHA-256 in `Formula/trace.rb` matches the publ
 ```sh
 script/verify-checksums Formula/trace.rb
 ```
+
+## Security
+
+Do not open a public issue for a vulnerability. Report it privately as described in [SECURITY.md](SECURITY.md).
 
 ## License
 

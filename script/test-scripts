@@ -1,0 +1,584 @@
+#!/usr/bin/env bash
+# Offline unit and regression tests for script/verify-checksums and
+# script/generate-formula.
+set -euo pipefail
+
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+verify="$script_dir/verify-checksums"
+generate="$script_dir/generate-formula"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+passed=0
+pass() {
+  passed=$((passed + 1))
+}
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  exit 1
+}
+
+assert_ok() {
+  local label=$1
+  shift
+  local out
+  if ! out=$("$@" 2>&1); then
+    fail "$label (expected success, got failure: $out)"
+  fi
+  pass
+}
+
+assert_fail() {
+  local label=$1
+  local pattern=$2
+  shift 2
+  local out
+  if out=$("$@" 2>&1); then
+    fail "$label (expected failure matching '$pattern', but succeeded: $out)"
+  fi
+  if [ -n "$pattern" ] && ! printf '%s\n' "$out" | grep -Eq "$pattern"; then
+    fail "$label (output did not match '$pattern': $out)"
+  fi
+  pass
+}
+
+write_valid_formula() {
+  local dest=$1
+  local h1=$2
+  local h2=$3
+  local h3=$4
+  local h4=$5
+  cat > "$dest" <<EOF
+class Trace < Formula
+  desc "Local coding-agent history and rewind"
+  homepage "https://usetrace.si"
+  version "0.0.2"
+  license "Apache-2.0"
+  version_scheme 1
+
+  livecheck do
+    url "https://usetrace.si/stack.json"
+    strategy :json do |json|
+      json["version"]
+    end
+  end
+
+  on_macos do
+    on_arm do
+      url "https://usetrace.si/downloads/v0.0.2/trace_0.0.2_darwin_arm64.tar.gz"
+      sha256 "$h1"
+    end
+    on_intel do
+      url "https://usetrace.si/downloads/v0.0.2/trace_0.0.2_darwin_amd64.tar.gz"
+      sha256 "$h2"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "https://usetrace.si/downloads/v0.0.2/trace_0.0.2_linux_arm64.tar.gz"
+      sha256 "$h3"
+    end
+    on_intel do
+      url "https://usetrace.si/downloads/v0.0.2/trace_0.0.2_linux_amd64.tar.gz"
+      sha256 "$h4"
+    end
+  end
+
+  def install
+    bin.install "trace", "trace-brain", "trace-graph"
+    bin.install_symlink bin/"trace" => "trc"
+    generate_completions_from_executable(bin/"trace", "completion")
+    generate_completions_from_executable(bin/"trace-brain", "completion")
+    generate_completions_from_executable(bin/"trace-graph", "completion")
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/trace version")
+  end
+end
+EOF
+}
+
+write_checksums() {
+  local dest=$1
+  local h1=$2
+  local h2=$3
+  local h3=$4
+  local h4=$5
+  cat > "$dest" <<EOF
+$h1  trace_0.0.2_darwin_arm64.tar.gz
+$h2  trace_0.0.2_darwin_amd64.tar.gz
+$h3  trace_0.0.2_linux_arm64.tar.gz
+$h4  trace_0.0.2_linux_amd64.tar.gz
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff  trace_0.0.2_windows_amd64.zip
+EOF
+}
+
+h_zero='0000000000000000000000000000000000000000000000000000000000000000'
+h_one='1111111111111111111111111111111111111111111111111111111111111111'
+h_two='2222222222222222222222222222222222222222222222222222222222222222'
+h_a='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+
+# --- verify-checksums CLI & help ---
+help_out=$("$verify" --help)
+printf '%s\n' "$help_out" | grep -Fq 'Usage:' || fail 'verify-checksums --help missing Usage'
+if printf '%s\n' "$help_out" | grep -Fq 'set -euo pipefail'; then
+  fail 'verify-checksums --help leaked set -euo pipefail'
+fi
+pass
+
+help_short=$("$verify" -h)
+[ "$help_short" = "$help_out" ] || fail 'verify-checksums -h differs from --help'
+pass
+
+assert_fail 'verify-checksums 0 args' 'usage:' "$verify"
+assert_fail 'verify-checksums 3 args' 'usage:' "$verify" a b c
+assert_fail 'verify-checksums missing formula' 'formula not found' "$verify" "$work/nope.rb"
+
+write_valid_formula "$work/valid.rb" "$h_a" "$h_two" "$h_zero" "$h_one"
+write_checksums "$work/valid.txt" "$h_a" "$h_two" "$h_zero" "$h_one"
+assert_fail 'verify-checksums missing local checksums' 'checksums file not found' "$verify" "$work/valid.rb" "$work/nope.txt"
+assert_fail 'verify-checksums empty 2nd arg' 'checksums file not found' "$verify" "$work/valid.rb" ""
+
+# --- verify-checksums happy paths ---
+assert_ok 'verify-checksums valid formula' "$verify" "$work/valid.rb" "$work/valid.txt"
+
+# CRLF + binary '*' prefix + uppercase hex in checksums file should still pass.
+printf '%s *trace_0.0.2_darwin_arm64.tar.gz\r\n%s  trace_0.0.2_darwin_amd64.tar.gz\r\n%s  trace_0.0.2_linux_arm64.tar.gz\r\n%s  trace_0.0.2_linux_amd64.tar.gz\r\n' \
+  "$(printf '%s' "$h_a" | tr 'a-f' 'A-F')" "$h_two" "$h_zero" "$h_one" > "$work/crlf.txt"
+assert_ok 'verify-checksums CRLF/star/uppercase checksums' "$verify" "$work/valid.rb" "$work/crlf.txt"
+
+# --- verify-checksums mutation tests (including first hex digit 0 and 1) ---
+write_valid_formula "$work/f_zero.rb" "$h_zero" "$h_two" "$h_a" "$h_one"
+write_checksums "$work/c_zero.txt" "$h_zero" "$h_two" "$h_a" "$h_one"
+assert_ok 'verify-checksums first hash starts with 0' "$verify" "$work/f_zero.rb" "$work/c_zero.txt"
+sed -e '1s/^0/1/' -e 't' -e '1s/^./0/' "$work/c_zero.txt" > "$work/c_zero_bad.txt"
+! cmp -s "$work/c_zero.txt" "$work/c_zero_bad.txt" || fail 'sed failed to mutate hash starting with 0'
+assert_fail 'verify-checksums mutated hash starting with 0' 'sha256 of' "$verify" "$work/f_zero.rb" "$work/c_zero_bad.txt"
+
+write_valid_formula "$work/f_one.rb" "$h_one" "$h_two" "$h_a" "$h_zero"
+write_checksums "$work/c_one.txt" "$h_one" "$h_two" "$h_a" "$h_zero"
+assert_ok 'verify-checksums first hash starts with 1' "$verify" "$work/f_one.rb" "$work/c_one.txt"
+sed -e '1s/^0/1/' -e 't' -e '1s/^./0/' "$work/c_one.txt" > "$work/c_one_bad.txt"
+! cmp -s "$work/c_one.txt" "$work/c_one_bad.txt" || fail 'sed failed to mutate hash starting with 1'
+assert_fail 'verify-checksums mutated hash starting with 1' 'sha256 of' "$verify" "$work/f_one.rb" "$work/c_one_bad.txt"
+
+sed -e '1s/^0/1/' -e 't' -e '1s/^./0/' "$work/valid.txt" > "$work/valid_bad.txt"
+! cmp -s "$work/valid.txt" "$work/valid_bad.txt" || fail 'sed failed to mutate hash starting with a'
+assert_fail 'verify-checksums mutated hash starting with a' 'sha256 of' "$verify" "$work/valid.rb" "$work/valid_bad.txt"
+
+# --- verify-checksums unverified / malformed url & sha256 ---
+awk '
+  /darwin_arm64/ { print "      url \"https://evil.example/payload.tar.gz\"" }
+  { print }
+' "$work/valid.rb" > "$work/double_url.rb"
+assert_fail 'verify-checksums consecutive url lines' 'url without a following sha256' "$verify" "$work/double_url.rb" "$work/valid.txt"
+
+awk '
+  /def install/ { print "  url \"https://usetrace.si/downloads/v0.0.2/trace_0.0.2_darwin_arm64.tar.gz\"" }
+  { print }
+' "$work/valid.rb" > "$work/trailing_url_block.rb"
+assert_fail 'verify-checksums url without sha256 before end' 'url without a following sha256' "$verify" "$work/trailing_url_block.rb" "$work/valid.txt"
+
+cp "$work/valid.rb" "$work/trailing_url_eof.rb"
+printf '  url "https://usetrace.si/downloads/v0.0.2/trace_0.0.2_darwin_arm64.tar.gz"\n' >> "$work/trailing_url_eof.rb"
+assert_fail 'verify-checksums trailing url at EOF' 'url without a following sha256' "$verify" "$work/trailing_url_eof.rb" "$work/valid.txt"
+
+awk '
+  /darwin_arm64/ { next }
+  { print }
+' "$work/valid.rb" > "$work/orphan_sha.rb"
+assert_fail 'verify-checksums orphan sha256' 'sha256 without a preceding url' "$verify" "$work/orphan_sha.rb" "$work/valid.txt"
+
+sed 's|url "https://usetrace.si/downloads/v0.0.2/trace_0.0.2_darwin_arm64.tar.gz"|url '\''https://usetrace.si/downloads/v0.0.2/trace_0.0.2_darwin_arm64.tar.gz'\''|' \
+  "$work/valid.rb" > "$work/single_quote_url.rb"
+assert_fail 'verify-checksums single-quoted url' 'unsupported or malformed url' "$verify" "$work/single_quote_url.rb" "$work/valid.txt"
+
+sed "s|sha256 \"$h_a\"|sha256 '$h_a'|" "$work/valid.rb" > "$work/single_quote_sha.rb"
+assert_fail 'verify-checksums single-quoted sha256' 'unsupported or malformed sha256' "$verify" "$work/single_quote_sha.rb" "$work/valid.txt"
+
+sed "s|sha256 \"$h_a\"|sha256 :no_check|" "$work/valid.rb" > "$work/no_check_sha.rb"
+assert_fail 'verify-checksums sha256 :no_check' 'unsupported or malformed sha256' "$verify" "$work/no_check_sha.rb" "$work/valid.txt"
+
+sed 's|url "https://usetrace.si/downloads/v0.0.2/trace_0.0.2_darwin_arm64.tar.gz"|url("https://usetrace.si/downloads/v0.0.2/trace_0.0.2_darwin_arm64.tar.gz")|' \
+  "$work/valid.rb" > "$work/paren_url.rb"
+assert_fail 'verify-checksums parenthesized url' 'unsupported or malformed url' "$verify" "$work/paren_url.rb" "$work/valid.txt"
+
+# --- verify-checksums strict hex & platform coverage ---
+sed "s|$h_a|zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz|" "$work/valid.rb" > "$work/nonhex_sha.rb"
+assert_fail 'verify-checksums non-hex formula sha256' 'invalid sha256' "$verify" "$work/nonhex_sha.rb" "$work/valid.txt"
+
+sed "s|$h_a|$(printf '%s' "$h_a" | tr 'a-f' 'A-F')|" "$work/valid.rb" > "$work/upper_sha.rb"
+assert_fail 'verify-checksums uppercase formula sha256' 'invalid sha256' "$verify" "$work/upper_sha.rb" "$work/valid.txt"
+
+awk '
+  /linux_amd64/ { skip=1; next }
+  skip { skip=0; next }
+  { print }
+' "$work/valid.rb" > "$work/missing_platform.rb"
+assert_fail 'verify-checksums missing platform' 'missing expected archive' "$verify" "$work/missing_platform.rb" "$work/valid.txt"
+
+sed -e 's|linux_amd64|darwin_arm64|' -e "s|$h_one|$h_a|" "$work/valid.rb" > "$work/dup_platform.rb"
+assert_fail 'verify-checksums duplicate platform' 'duplicate archive' "$verify" "$work/dup_platform.rb" "$work/valid.txt"
+
+sed 's|linux_amd64|freebsd_amd64|' "$work/valid.rb" > "$work/unexpected_archive.rb"
+assert_fail 'verify-checksums unexpected archive name' 'unexpected archive name' "$verify" "$work/unexpected_archive.rb" "$work/valid.txt"
+
+sed 's|https://usetrace.si/downloads/v0.0.2/trace_0.0.2_darwin_arm64.tar.gz|https://evil.example/v0.0.2/trace_0.0.2_darwin_arm64.tar.gz|' \
+  "$work/valid.rb" > "$work/evil_host.rb"
+assert_fail 'verify-checksums unexpected host' 'unexpected download location' "$verify" "$work/evil_host.rb" "$work/valid.txt"
+
+sed 's|https://usetrace.si/stack.json|https://evil.example/stack.json|' \
+  "$work/valid.rb" > "$work/evil_livecheck.rb"
+assert_fail 'verify-checksums unexpected livecheck host' 'unexpected livecheck url' "$verify" "$work/evil_livecheck.rb" "$work/valid.txt"
+
+cp "$work/valid.rb" "$work/unclosed_livecheck.rb"
+printf '  livecheck do\n    url "https://usetrace.si/stack.json"\n' >> "$work/unclosed_livecheck.rb"
+assert_fail 'verify-checksums unclosed livecheck block' 'unclosed livecheck block' "$verify" "$work/unclosed_livecheck.rb" "$work/valid.txt"
+
+awk '
+  /https:\/\/usetrace\.si\/stack\.json/ { print; print "    sha256 \"'"$h_a"'\""; next }
+  { print }
+' "$work/valid.rb" > "$work/sha_in_livecheck.rb"
+assert_fail 'verify-checksums sha256 inside livecheck' 'sha256 without a preceding url' "$verify" "$work/sha_in_livecheck.rb" "$work/valid.txt"
+
+# --- verify-checksums inline-block smuggling & livecheck Ruby block edge cases ---
+awk '
+  /on_macos do/ { print "  livecheck do ; url \"https://evil.example/pwn\" ; end" }
+  { print }
+' "$work/valid.rb" > "$work/inline_livecheck_semicolon.rb"
+assert_fail 'verify-checksums single-line livecheck do ; url ... ; end' \
+  'unsupported inline block or multi-statement line' \
+  "$verify" "$work/inline_livecheck_semicolon.rb" "$work/valid.txt"
+
+awk '
+  /on_macos do/ { print "  on_macos { url \"https://evil.example/x.tar.gz\"; sha256 :no_check }" }
+  { print }
+' "$work/valid.rb" > "$work/inline_on_macos_brace.rb"
+assert_fail 'verify-checksums inline on_macos brace block with url and sha256' \
+  'unsupported inline block or multi-statement line' \
+  "$verify" "$work/inline_on_macos_brace.rb" "$work/valid.txt"
+
+awk '
+  /on_macos do/ { print "  livecheck { url \"https://evil.example/pwn\" }" }
+  { print }
+' "$work/valid.rb" > "$work/inline_livecheck_brace.rb"
+assert_fail 'verify-checksums inline livecheck brace block' \
+  'unsupported inline block or multi-statement line' \
+  "$verify" "$work/inline_livecheck_brace.rb" "$work/valid.txt"
+
+sed 's#strategy :json do |json|#strategy :json do|json|#' \
+  "$work/valid.rb" > "$work/livecheck_do_no_space.rb"
+assert_ok 'verify-checksums livecheck strategy do|json| without space before |' \
+  "$verify" "$work/livecheck_do_no_space.rb" "$work/valid.txt"
+
+# Also place url after strategy :json do|json| ... end so depth tracking is actually exercised.
+awk '
+  /livecheck do/ {
+    print "  livecheck do"
+    print "    strategy :json do|json|"
+    print "      json[\"version\"]"
+    print "    end"
+    print "    url \"https://usetrace.si/stack.json\""
+    print "  end"
+    skip = 1
+    next
+  }
+  skip && /^  end$/ { skip = 0; next }
+  skip { next }
+  { print }
+' "$work/valid.rb" > "$work/livecheck_do_no_space_before_url.rb"
+assert_ok 'verify-checksums livecheck do|json| depth preserved before url' \
+  "$verify" "$work/livecheck_do_no_space_before_url.rb" "$work/valid.txt"
+
+awk '
+  /strategy :json do \|json\|/ {
+    print "    strategy :json do |json| json[\"version\"] end"
+    skip = 2
+    next
+  }
+  skip > 0 { skip--; next }
+  { print }
+' "$work/valid.rb" > "$work/livecheck_single_line_do_end.rb"
+assert_fail 'verify-checksums single-line do ... end inside livecheck rejected cleanly' \
+  'unsupported or malformed livecheck block syntax' \
+  "$verify" "$work/livecheck_single_line_do_end.rb" "$work/valid.txt"
+
+# Trailing inline comments outside quotes and # inside double-quoted strings should work cleanly.
+awk '
+  /livecheck do/ { print "  livecheck do # check upstream"; next }
+  /https:\/\/usetrace\.si\/stack\.json/ { print "    url \"https://usetrace.si/stack.json#v1\" # release feed"; next }
+  /strategy :json do \|json\|/ { print "    strategy :json do |json| # parse json"; next }
+  /^    end$/ { print "    end # strategy"; next }
+  /^  end$/ && !seen_lc_end { seen_lc_end = 1; print "  end # livecheck"; next }
+  /trace_0\.0\.2_darwin_arm64\.tar\.gz/ { print $0 " # macOS arm64"; next }
+  { print }
+' "$work/valid.rb" > "$work/inline_comments.rb"
+assert_ok 'verify-checksums trailing inline comments and # inside double-quoted url' \
+  "$verify" "$work/inline_comments.rb" "$work/valid.txt"
+
+# livecheck do with trailing statement (no ; or {) must be rejected.
+awk '
+  /on_macos do/ { print "  livecheck do url(\"https://evil.example/pwn\") end" }
+  { print }
+' "$work/valid.rb" > "$work/livecheck_do_trailing_stmt.rb"
+assert_fail 'verify-checksums livecheck do with trailing statement' \
+  'unsupported or malformed livecheck block syntax' \
+  "$verify" "$work/livecheck_do_trailing_stmt.rb" "$work/valid.txt"
+
+# Nested non-do block keywords inside livecheck must be rejected cleanly.
+for kw in \
+  'if json' \
+  'unless json.nil?' \
+  'case json' \
+  'begin' \
+  'def extract(x)' \
+  'while false' \
+  'until true'; do
+  awk -v kw="$kw" '
+    /json\["version"\]/ {
+      print "      " kw
+      print "        json[\"version\"]"
+      print "      end"
+      next
+    }
+    { print }
+  ' "$work/valid.rb" > "$work/livecheck_kw.rb"
+  assert_fail "verify-checksums livecheck rejects nested $kw block" \
+    'unsupported or malformed livecheck block syntax' \
+    "$verify" "$work/livecheck_kw.rb" "$work/valid.txt"
+done
+
+# Semicolon end; end inside livecheck must not desync block depth.
+awk '
+  /^    end$/ && !done {
+    done = 1
+    print "    end; end"
+    next
+  }
+  { print }
+' "$work/valid.rb" > "$work/livecheck_double_end.rb"
+assert_fail 'verify-checksums livecheck rejects end; end' \
+  'unsupported or malformed livecheck block syntax' \
+  "$verify" "$work/livecheck_double_end.rb" "$work/valid.txt"
+
+# Interpolation inside livecheck url and regex # smuggling must be rejected.
+sed 's|https://usetrace.si/stack.json|https://usetrace.si/stack.json#{system("id")}|' \
+  "$work/valid.rb" > "$work/livecheck_interp_url.rb"
+assert_fail 'verify-checksums interpolation in livecheck url' \
+  'unsupported inline block or multi-statement line' \
+  "$verify" "$work/livecheck_interp_url.rb" "$work/valid.txt"
+
+awk '
+  /on_macos do/ { print "  x = /#/; url \"https://evil.example/pwn\"" }
+  { print }
+' "$work/valid.rb" > "$work/regex_hash_smuggle.rb"
+assert_fail 'verify-checksums regex hash comment-bypass smuggling' \
+  'unsupported inline block or multi-statement line' \
+  "$verify" "$work/regex_hash_smuggle.rb" "$work/valid.txt"
+
+awk '
+  /on_macos do/ { print "  x = \"a #{\"#\"}\"; url \"https://evil.example/pwn\"" }
+  { print }
+' "$work/valid.rb" > "$work/nested_interp_hash_smuggle.rb"
+assert_fail 'verify-checksums nested interpolation hash comment-bypass smuggling' \
+  'unsupported inline block or multi-statement line' \
+  "$verify" "$work/nested_interp_hash_smuggle.rb" "$work/valid.txt"
+
+awk '
+  /json\["version"\]/ { print "      x = /#/; end" }
+  { print }
+' "$work/valid.rb" > "$work/livecheck_regex_end_desync.rb"
+assert_fail 'verify-checksums regex hash end desync inside livecheck' \
+  'unsupported or malformed livecheck block syntax' \
+  "$verify" "$work/livecheck_regex_end_desync.rb" "$work/valid.txt"
+
+awk '
+  /on_macos do/ { print "  on_macos do url(\"https://evil.example/x.tar.gz\") end" }
+  { print }
+' "$work/valid.rb" > "$work/inline_do_url.rb"
+assert_fail 'verify-checksums inline do url(...) end without semicolon or brace' \
+  'unsupported or malformed url' \
+  "$verify" "$work/inline_do_url.rb" "$work/valid.txt"
+
+# --- verify-checksums malformed checksums.txt ---
+cp "$work/valid.txt" "$work/extra_field.txt"
+printf '%s  trace_0.0.2_extra.tar.gz  trailing\n' "$h_a" >> "$work/extra_field.txt"
+assert_fail 'verify-checksums NF != 2 in checksums.txt' 'malformed checksums file' "$verify" "$work/valid.rb" "$work/extra_field.txt"
+
+cp "$work/valid.txt" "$work/bad_hex_checksums.txt"
+printf 'not-a-valid-sha256  trace_0.0.2_extra.tar.gz\n' >> "$work/bad_hex_checksums.txt"
+assert_fail 'verify-checksums non-hex in checksums.txt' 'malformed checksums file' "$verify" "$work/valid.rb" "$work/bad_hex_checksums.txt"
+
+cp "$work/valid.txt" "$work/dup_checksums.txt"
+printf '%s  trace_0.0.2_darwin_arm64.tar.gz\n' "$h_a" >> "$work/dup_checksums.txt"
+assert_fail 'verify-checksums duplicate archive in checksums.txt' 'no single published checksum' "$verify" "$work/valid.rb" "$work/dup_checksums.txt"
+
+# --- generate-formula CLI & validation ---
+gen_help=$("$generate" --help)
+printf '%s\n' "$gen_help" | grep -Fq -- '--version 0.0.2' || fail 'generate-formula --help missing --version 0.0.2'
+if printf '%s\n' "$gen_help" | grep -Fq 'set -euo pipefail'; then
+  fail 'generate-formula --help leaked set -euo pipefail'
+fi
+pass
+
+mkdir -p "$work/mock-cli/scripts/homebrew"
+cat > "$work/mock-cli/go.mod" <<'EOF'
+module example.com/mock-cli
+
+go 1.21
+EOF
+cat > "$work/mock-cli/scripts/homebrew/main.go" <<'EOF'
+package main
+
+import (
+	"bufio"
+	"flag"
+	"fmt"
+	"os"
+	"strings"
+)
+
+func main() {
+	version := flag.String("version", "", "")
+	checksumsPath := flag.String("checksums", "", "")
+	outPath := flag.String("out", "", "")
+	flag.Parse()
+
+	f, err := os.Open(*checksumsPath)
+	if err != nil {
+		os.Exit(1)
+	}
+	defer f.Close()
+
+	sums := map[string]string{}
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) == 2 {
+			sums[strings.TrimPrefix(fields[1], "*")] = fields[0]
+		}
+	}
+
+	tamper := os.Getenv("MOCK_TAMPER_SHA") == "1"
+	emitScheme := os.Getenv("MOCK_EMIT_SCHEME")
+
+	var b strings.Builder
+	b.WriteString("class Trace < Formula\n")
+	b.WriteString("  desc \"Local coding-agent history and rewind\"\n")
+	b.WriteString("  homepage \"https://usetrace.si\"\n")
+	fmt.Fprintf(&b, "  version %q\n", *version)
+	b.WriteString("  license \"Apache-2.0\"\n")
+	if emitScheme != "" {
+		fmt.Fprintf(&b, "  version_scheme %s\n", emitScheme)
+	}
+	b.WriteString("\n")
+	for _, osPair := range [][2]string{{"darwin", "macos"}, {"linux", "linux"}} {
+		fmt.Fprintf(&b, "  on_%s do\n", osPair[1])
+		for _, archPair := range [][2]string{{"arm64", "arm"}, {"amd64", "intel"}} {
+			archive := fmt.Sprintf("trace_%s_%s_%s.tar.gz", *version, osPair[0], archPair[0])
+			sha := sums[archive]
+			if tamper && osPair[0] == "darwin" && archPair[0] == "arm64" {
+				sha = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+			}
+			fmt.Fprintf(&b, "    on_%s do\n", archPair[1])
+			fmt.Fprintf(&b, "      url \"https://usetrace.si/downloads/v%s/%s\"\n", *version, archive)
+			fmt.Fprintf(&b, "      sha256 %q\n", sha)
+			b.WriteString("    end\n")
+		}
+		b.WriteString("  end\n\n")
+	}
+	b.WriteString("  def install\n")
+	b.WriteString("    bin.install \"trace\", \"trace-brain\", \"trace-graph\"\n")
+	b.WriteString("    bin.install_symlink bin/\"trace\" => \"trc\"\n")
+	b.WriteString("  end\n")
+	b.WriteString("end\n")
+	if err := os.WriteFile(*outPath, []byte(b.String()), 0644); err != nil {
+		os.Exit(1)
+	}
+}
+EOF
+
+assert_fail 'generate-formula missing args' 'are required' "$generate"
+assert_fail 'generate-formula invalid version' 'invalid version' \
+  "$generate" --version v0.0.2 --checksums "$work/valid.txt" --generator "$work/mock-cli" --out "$work/out.rb"
+assert_fail 'generate-formula missing checksums' 'checksums file not found' \
+  "$generate" --version 0.0.2 --checksums "$work/nope.txt" --generator "$work/mock-cli" --out "$work/out.rb"
+assert_fail 'generate-formula invalid generator' 'not a trace-cli checkout' \
+  "$generate" --version 0.0.2 --checksums "$work/valid.txt" --generator "$work" --out "$work/out.rb"
+assert_fail 'generate-formula version-scheme 0' 'positive integer' \
+  "$generate" --version 0.0.2 --checksums "$work/valid.txt" --generator "$work/mock-cli" --out "$work/out.rb" --version-scheme 0
+assert_fail 'generate-formula version-scheme negative' 'positive integer' \
+  "$generate" --version 0.0.2 --checksums "$work/valid.txt" --generator "$work/mock-cli" --out "$work/out.rb" --version-scheme -1
+assert_fail 'generate-formula version-scheme empty' 'positive integer' \
+  "$generate" --version 0.0.2 --checksums "$work/valid.txt" --generator "$work/mock-cli" --out "$work/out.rb" --version-scheme ""
+
+cp "$work/valid.rb" "$work/existing_s2.rb"
+sed 's/version_scheme 1/version_scheme 2/' "$work/valid.rb" > "$work/existing_s2.rb"
+assert_fail 'generate-formula refuses decreasing version_scheme' 'refusing to decrease' \
+  "$generate" --version 0.0.2 --checksums "$work/valid.txt" --generator "$work/mock-cli" --out "$work/existing_s2.rb" --version-scheme 1
+
+sed 's/version_scheme 1/version_scheme 0/' "$work/valid.rb" > "$work/existing_bad.rb"
+assert_fail 'generate-formula rejects invalid existing version_scheme' 'invalid version_scheme' \
+  "$generate" --version 0.0.2 --checksums "$work/valid.txt" --generator "$work/mock-cli" --out "$work/existing_bad.rb"
+
+# --- generate-formula end-to-end tests with mock Go generator ---
+if command -v go >/dev/null 2>&1; then
+  out_dir="$work/gen-out"
+  out_file="$out_dir/trace.rb"
+  assert_ok 'generate-formula fallback scheme after license + completions' \
+    "$generate" --version 0.0.2 --checksums "$work/valid.txt" --generator "$work/mock-cli" --out "$out_file" --version-scheme 2
+
+  # Confirm component order: version -> license -> version_scheme.
+  awk '
+    /^  version / { v = NR }
+    /^  license / { l = NR }
+    /^  version_scheme 2$/ { s = NR }
+    END { exit !(v > 0 && l > v && s == l + 1) }
+  ' "$out_file" || fail 'version_scheme not inserted immediately after license'
+  pass
+
+  grep -Fq 'generate_completions_from_executable(bin/"trace", "completion")' "$out_file" || fail 'missing trace completion'
+  grep -Fq 'generate_completions_from_executable(bin/"trace-brain", "completion")' "$out_file" || fail 'missing trace-brain completion'
+  grep -Fq 'generate_completions_from_executable(bin/"trace-graph", "completion")' "$out_file" || fail 'missing trace-graph completion'
+  pass
+
+  assert_ok 'generate-formula output passes verify-checksums' "$verify" "$out_file" "$work/valid.txt"
+
+  # Check file permissions (0644) and absence of leftover temp files.
+  if [ "$(uname -s)" = "Darwin" ]; then
+    mode=$(stat -f '%Lp' "$out_file")
+  else
+    mode=$(stat -c '%a' "$out_file")
+  fi
+  [ "$mode" = "644" ] || fail "expected mode 644 on $out_file, got $mode"
+  leftover=$(find "$out_dir" -name '.trace.rb.*')
+  [ -z "$leftover" ] || fail "leftover temp files found: $leftover"
+  pass
+
+  # Carry forward version_scheme 2 without passing --version-scheme.
+  assert_ok 'generate-formula carries forward version_scheme' \
+    "$generate" --version 0.0.2 --checksums "$work/valid.txt" --generator "$work/mock-cli" --out "$out_file"
+  grep -Fqx '  version_scheme 2' "$out_file" || fail 'failed to carry forward version_scheme 2'
+  pass
+
+  # Refuse when generator emits lower version_scheme than existing output.
+  assert_fail 'generate-formula refuses mismatched generator version_scheme' 'generator emits version_scheme 1 but 2 was requested' \
+    env MOCK_EMIT_SCHEME=1 "$generate" --version 0.0.2 --checksums "$work/valid.txt" --generator "$work/mock-cli" --out "$out_file"
+
+  # Refuse when generated formula fails verify-checksums and keep existing output intact.
+  cp "$out_file" "$work/out_before.rb"
+  assert_fail 'generate-formula verify-checksums gate blocks tampered output' 'checksum verification' \
+    env MOCK_TAMPER_SHA=1 "$generate" --version 0.0.2 --checksums "$work/valid.txt" --generator "$work/mock-cli" --out "$out_file"
+  cmp -s "$work/out_before.rb" "$out_file" || fail 'existing output was modified despite verify-checksums failure'
+  leftover=$(find "$out_dir" -name '.trace.rb.*')
+  [ -z "$leftover" ] || fail "leftover temp files after failure: $leftover"
+  pass
+else
+  printf 'NOTE: go not installed; skipped mock-generator end-to-end tests\n'
+fi
+
+printf 'All %d script tests passed.\n' "$passed"

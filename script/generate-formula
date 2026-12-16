@@ -14,25 +14,41 @@
 #     the binaries' own `completion` command at install time.
 #
 # Usage:
-#   script/generate-formula --version 0.0.1 --checksums checksums.txt \
+#   script/generate-formula --version 0.0.2 --checksums checksums.txt \
 #     --generator path/to/trace-cli --out Formula/trace.rb [--version-scheme N]
 set -euo pipefail
 
 fail() { printf 'generate-formula: %s\n' "$*" >&2; exit 1; }
+
+read_scheme() {
+  awk '
+    { sub(/\r$/, "") }
+    $1 == "version_scheme" {
+      if (NF != 2 || n > 0) { invalid = 1 }
+      val = $2
+      n++
+    }
+    END {
+      if (invalid) { print "INVALID" }
+      else if (n == 1) { print val }
+    }
+  ' "$1"
+}
 
 version=''
 checksums=''
 generator=''
 out=''
 scheme=''
+scheme_set=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version) [ "$#" -ge 2 ] || fail '--version needs a value'; version=$2; shift 2 ;;
     --checksums) [ "$#" -ge 2 ] || fail '--checksums needs a value'; checksums=$2; shift 2 ;;
     --generator) [ "$#" -ge 2 ] || fail '--generator needs a value'; generator=$2; shift 2 ;;
     --out) [ "$#" -ge 2 ] || fail '--out needs a value'; out=$2; shift 2 ;;
-    --version-scheme) [ "$#" -ge 2 ] || fail '--version-scheme needs a value'; scheme=$2; shift 2 ;;
-    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --version-scheme) [ "$#" -ge 2 ] || fail '--version-scheme needs a value'; scheme=$2; scheme_set=1; shift 2 ;;
+    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) fail "unknown argument: $1" ;;
   esac
 done
@@ -41,45 +57,83 @@ done
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || fail "invalid version: $version"
 [ -f "$checksums" ] || fail "checksums file not found: $checksums"
 [ -f "$generator/scripts/homebrew/main.go" ] || fail "not a trace-cli checkout: $generator"
-if [ -n "$scheme" ]; then
-  [[ "$scheme" =~ ^[0-9]+$ ]] || fail "--version-scheme must be a non-negative integer"
-elif [ -f "$out" ]; then
-  scheme=$(awk '$1 == "version_scheme" { print $2; exit }' "$out")
+
+out_scheme=''
+if [ -f "$out" ]; then
+  out_scheme=$(read_scheme "$out")
+  if [ -n "$out_scheme" ]; then
+    [[ "$out_scheme" =~ ^[1-9][0-9]*$ ]] || fail "existing $out has invalid version_scheme: $out_scheme"
+  fi
+fi
+
+if [ "$scheme_set" = 1 ]; then
+  [[ "$scheme" =~ ^[1-9][0-9]*$ ]] || fail '--version-scheme must be a positive integer'
+  if [ -n "$out_scheme" ] && [ "$scheme" -lt "$out_scheme" ]; then
+    fail "refusing to decrease version_scheme from $out_scheme to $scheme"
+  fi
+elif [ -n "$out_scheme" ]; then
+  scheme=$out_scheme
 fi
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-checksums_abs=$(cd "$(dirname "$checksums")" && pwd)/$(basename "$checksums")
-(cd "$generator" && go run ./scripts/homebrew --version "$version" --checksums "$checksums_abs" --out "$work/generated.rb") ||
+tmp_out=''
+cleanup() {
+  rm -rf "$work"
+  if [ -n "$tmp_out" ]; then
+    rm -f "$tmp_out"
+  fi
+}
+trap cleanup EXIT
+
+checksums_abs=$(CDPATH='' cd -- "$(dirname -- "$checksums")" && pwd)/$(basename -- "$checksums")
+(CDPATH='' cd -- "$generator" && go run ./scripts/homebrew --version "$version" --checksums "$checksums_abs" --out "$work/generated.rb") ||
   fail 'trace-cli generator failed'
 
 # The anchors below are exact lines of the generator's output. If the
 # generator changes shape, stop instead of guessing where things go.
-grep -qx "  version \"$version\"" "$work/generated.rb" || fail 'generator output has no version line'
-existing_scheme=$(awk '$1 == "version_scheme" { print $2; exit }' "$work/generated.rb")
+grep -Fqx "  version \"$version\"" "$work/generated.rb" || fail 'generator output has no version line'
+existing_scheme=$(read_scheme "$work/generated.rb")
+if [ -n "$existing_scheme" ]; then
+  [[ "$existing_scheme" =~ ^[1-9][0-9]*$ ]] || fail "generator emitted invalid version_scheme: $existing_scheme"
+fi
 if [ -n "$existing_scheme" ] && [ -n "$scheme" ] && [ "$existing_scheme" != "$scheme" ]; then
   fail "generator emits version_scheme $existing_scheme but $scheme was requested"
 fi
 add_scheme=''
 [ -n "$existing_scheme" ] || add_scheme=$scheme
+if [ -n "$add_scheme" ]; then
+  grep -Eq '^  license "[^"]+"$' "$work/generated.rb" ||
+    fail 'generator output has no license anchor for version_scheme'
+fi
 add_completions=1
-grep -q 'generate_completions_from_executable' "$work/generated.rb" && add_completions=0
+grep -Fq 'generate_completions_from_executable' "$work/generated.rb" && add_completions=0
 if [ "$add_completions" = 1 ]; then
-  grep -qx '    bin.install_symlink bin/"trace" => "trc"' "$work/generated.rb" ||
+  grep -Fqx '    bin.install_symlink bin/"trace" => "trc"' "$work/generated.rb" ||
     fail 'generator output has no install anchor for completions'
 fi
 
-awk -v version="$version" -v scheme="$add_scheme" -v completions="$add_completions" '
+awk -v scheme="$add_scheme" -v completions="$add_completions" '
   { print }
-  $0 == "  version \"" version "\"" && scheme != "" { print "  version_scheme " scheme }
-  $0 == "    bin.install_symlink bin/\"trace\" => \"trc\"" && completions == 1 {
+  !scheme_added && scheme != "" && /^  license "[^"]+"$/ {
+    print "  version_scheme " scheme
+    scheme_added = 1
+  }
+  !completions_added && completions == 1 && $0 == "    bin.install_symlink bin/\"trace\" => \"trc\"" {
     print "    generate_completions_from_executable(bin/\"trace\", \"completion\")"
     print "    generate_completions_from_executable(bin/\"trace-brain\", \"completion\")"
     print "    generate_completions_from_executable(bin/\"trace-graph\", \"completion\")"
+    completions_added = 1
   }
 ' "$work/generated.rb" > "$work/trace.rb"
 
-mkdir -p "$(dirname "$out")"
-cp "$work/trace.rb" "$out.tmp.$$"
-mv -f "$out.tmp.$$" "$out"
+"$(dirname -- "$0")/verify-checksums" "$work/trace.rb" "$checksums_abs" >/dev/null ||
+  fail 'generated formula failed checksum verification'
+
+out_dir=$(dirname -- "$out")
+mkdir -p -- "$out_dir"
+tmp_out=$(mktemp "$out_dir/.trace.rb.XXXXXX")
+cp "$work/trace.rb" "$tmp_out"
+chmod 0644 "$tmp_out"
+mv -f "$tmp_out" "$out"
+tmp_out=''
 printf 'Wrote %s for Trace %s\n' "$out" "$version"
