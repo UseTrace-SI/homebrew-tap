@@ -55,6 +55,10 @@ Verify that every archive URL and SHA-256 in `Formula/trace.rb` matches the publ
 script/verify-checksums Formula/trace.rb
 ```
 
+Turn on the Git hooks once per clone with `git config core.hooksPath .githooks`.
+AI tools are not credited as co-authors: the hooks remove such lines and CI
+refuses them.
+
 ## Security
 
 Do not open a public issue for a vulnerability. Report it privately as described in [SECURITY.md](SECURITY.md).
