@@ -43,7 +43,7 @@ Regenerate `Formula/trace.rb` from a published release's `checksums.txt`:
 
 ```sh
 script/generate-formula \
-  --version 0.0.2 \
+  --version 0.0.3 \
   --checksums /path/to/checksums.txt \
   --generator /path/to/trace-cli \
   --out Formula/trace.rb
