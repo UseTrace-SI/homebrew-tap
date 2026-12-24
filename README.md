@@ -43,7 +43,7 @@ Regenerate `Formula/trace.rb` from a published release's `checksums.txt`:
 
 ```sh
 script/generate-formula \
-  --version 0.0.2 \
+  --version 0.0.3 \
   --checksums /path/to/checksums.txt \
   --generator /path/to/trace-cli \
   --out Formula/trace.rb
@@ -54,6 +54,10 @@ Verify that every archive URL and SHA-256 in `Formula/trace.rb` matches the publ
 ```sh
 script/verify-checksums Formula/trace.rb
 ```
+
+Turn on the Git hooks once per clone with `git config core.hooksPath .githooks`.
+AI tools are not credited as co-authors: the hooks remove such lines and CI
+refuses them.
 
 ## Security
 
