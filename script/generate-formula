@@ -52,8 +52,9 @@ while [ "$#" -gt 0 ]; do
     *) fail "unknown argument: $1" ;;
   esac
 done
-[ -n "$version" ] && [ -n "$checksums" ] && [ -n "$generator" ] && [ -n "$out" ] ||
+if [ -z "$version" ] || [ -z "$checksums" ] || [ -z "$generator" ] || [ -z "$out" ]; then
   fail '--version, --checksums, --generator and --out are required'
+fi
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || fail "invalid version: $version"
 [ -f "$checksums" ] || fail "checksums file not found: $checksums"
 [ -f "$generator/scripts/homebrew/main.go" ] || fail "not a trace-cli checkout: $generator"

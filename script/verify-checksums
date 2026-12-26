@@ -16,7 +16,9 @@ case "${1:-}" in
     ;;
 esac
 
-[ "$#" -ge 1 ] && [ "$#" -le 2 ] || fail 'usage: script/verify-checksums FORMULA [CHECKSUMS]'
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+  fail 'usage: script/verify-checksums FORMULA [CHECKSUMS]'
+fi
 formula=$1
 checksums=${2:-}
 [ -f "$formula" ] || fail "formula not found: $formula"
